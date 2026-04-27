@@ -1,0 +1,251 @@
+{
+  "info": {
+    "name": "Content Broadcasting System",
+    "_postman_id": "11111111-2222-3333-4444-555555555555",
+    "description": "Backend assignment — Node.js + Express + Supabase Postgres + Prisma. Set the `baseUrl`, `principalToken`, and `teacherToken` collection variables.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000" },
+    { "key": "principalToken", "value": "" },
+    { "key": "teacherToken", "value": "" },
+    { "key": "teacherId", "value": "2" },
+    { "key": "contentId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/health"
+      }
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register Principal",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Principal\",\n  \"email\": \"principal@school.test\",\n  \"password\": \"principal123\",\n  \"role\": \"PRINCIPAL\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register Teacher",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Teacher\",\n  \"email\": \"teacher@school.test\",\n  \"password\": \"teacher123\",\n  \"role\": \"TEACHER\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Login Principal",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"principal@school.test\",\n  \"password\": \"principal123\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Login Teacher",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"teacher@school.test\",\n  \"password\": \"teacher123\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{teacherToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/auth/me"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Teacher — Content",
+      "item": [
+        {
+          "name": "Upload Content",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{teacherToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/content/upload",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "file", "type": "file", "src": "" },
+                { "key": "title", "value": "Algebra Worksheet" },
+                { "key": "description", "value": "Optional description" },
+                { "key": "subject", "value": "maths" },
+                { "key": "startTime", "value": "2026-04-27T00:00:00.000Z" },
+                { "key": "endTime",   "value": "2026-04-28T00:00:00.000Z" },
+                { "key": "rotationDurationMinutes", "value": "5" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List My Content",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{teacherToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/content/mine?status=PENDING&page=1&limit=20"
+          }
+        },
+        {
+          "name": "Get Content By Id",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{teacherToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/content/{{contentId}}"
+          }
+        },
+        {
+          "name": "Delete Content",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{teacherToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/content/{{contentId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Principal — Listing & Approvals",
+      "item": [
+        {
+          "name": "List All Content",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/content?status=APPROVED&subject=maths&page=1&limit=20"
+          }
+        },
+        {
+          "name": "List Pending",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/approvals/pending"
+          }
+        },
+        {
+          "name": "Approve Content",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/approvals/{{contentId}}/approve"
+          }
+        },
+        {
+          "name": "Reject Content",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/api/approvals/{{contentId}}/reject",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Image quality is poor.\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Analytics (Principal)",
+      "item": [
+        {
+          "name": "Overview",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/analytics/overview"
+          }
+        },
+        {
+          "name": "Subjects",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/analytics/subjects"
+          }
+        },
+        {
+          "name": "Teachers",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{principalToken}}" }
+            ],
+            "url": "{{baseUrl}}/api/analytics/teachers"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Public Broadcast",
+      "item": [
+        {
+          "name": "Live by Teacher",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/content/live/{{teacherId}}"
+          }
+        },
+        {
+          "name": "Live by Subject",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/content/live/by-subject/maths"
+          }
+        }
+      ]
+    }
+  ]
+}

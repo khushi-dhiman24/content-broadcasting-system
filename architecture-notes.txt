@@ -1,0 +1,237 @@
+Content Broadcasting System — Architecture Notes
+===================================================
+
+This document explains the design decisions behind the backend. It is
+intentionally kept in a single file (per the assignment requirement).
+
+-----------------------------------------------------------------------
+1. Tech stack
+-----------------------------------------------------------------------
+- Runtime         Node.js 18+, Express 4
+- Language        JavaScript (CommonJS)
+- ORM             Prisma (Postgres provider)
+- Database        Supabase Postgres (any Postgres works; Supabase URL pasted
+                  into DATABASE_URL / DIRECT_URL is enough)
+- Auth            JSON Web Tokens (HS256) + bcryptjs password hashes
+- Validation      Joi
+- Uploads         Multer (memory storage) → pluggable storage driver
+- Storage         local filesystem (default)  |  AWS S3  |  Supabase Storage
+- Cache           in-memory TTL map (default) |  Redis (ioredis)
+- Rate limiting   express-rate-limit (public broadcast + auth endpoints)
+- Security        helmet, cors, compression, JSON body-size limits
+
+-----------------------------------------------------------------------
+2. Folder structure
+-----------------------------------------------------------------------
+src/
+  config/           env loader, Prisma client
+  controllers/      thin HTTP layer (parse req → call service → respond)
+  middlewares/      auth (JWT), rbac, multer wrapper, validate, errorHandler,
+                    rateLimit
+  routes/           express routers grouped by module
+  services/
+    authService.js
+    contentService.js
+    schedulingService.js   ← rotation engine (the core logic)
+    analyticsService.js
+    storage/        index.js (driver selector) + localStorage / s3Storage /
+                    supabaseStorage drivers
+    cache/          index.js (driver selector) + memoryCache / redisCache
+  utils/            ApiError, asyncHandler, jwt, logger, response
+  validators/       Joi schemas
+  app.js            wires middleware + routes
+  server.js         listens, handles graceful shutdown
+  seed.js           creates a principal, a teacher, and 3 sample contents
+prisma/
+  schema.prisma     models + enums
+uploads/            local file storage (created at runtime)
+
+-----------------------------------------------------------------------
+3. Authentication & RBAC
+-----------------------------------------------------------------------
+- POST /api/auth/register accepts { name, email, password, role }.
+  role is restricted to PRINCIPAL or TEACHER (Joi-enforced).
+- POST /api/auth/login returns a JWT signed with JWT_SECRET.
+- requireAuth middleware: parses "Authorization: Bearer <token>", verifies it,
+  then re-fetches the user from the DB (so revoked / deleted users are
+  rejected even if their token has not yet expired).
+- requireRole(...roles) is composed *after* requireAuth and returns 403 when
+  the role does not match. Each protected route declares the exact role(s)
+  it allows; there is no implicit "principal can do everything" — it is
+  spelled out per route.
+- Public broadcast routes (/content/live/*) intentionally have no auth.
+
+-----------------------------------------------------------------------
+4. Subject-based system
+-----------------------------------------------------------------------
+- Subjects are normalized to lowercase strings ("maths", "science", "english"
+  …) on write. This avoids "Maths" vs "maths" duplicates without forcing a
+  fixed enum (the assignment uses Maths/Science as examples but permits
+  "etc.").
+- A `content_slots` row is the canonical record for a subject. It is created
+  lazily the first time a teacher uploads in that subject (upsert in a
+  transaction). This keeps the system extensible — adding "history" later
+  needs no schema change or admin step.
+- Each Content row stores its own `subject` denormalised as a string. We do
+  not foreign-key Content → ContentSlot directly; the ContentSchedule row
+  carries the slot_id for the rotation tables, while Content keeps the human
+  string. This makes filtering and analytics queries cheap and obvious.
+
+-----------------------------------------------------------------------
+5. Upload handling
+-----------------------------------------------------------------------
+- Multer uses memory storage so the controller has the buffer in hand.
+- Validation happens in two layers:
+    (a) multer fileFilter → MIME type whitelist (jpg/png/gif by default).
+    (b) Joi schema → title/subject required, optional times, etc.
+- File-size limit is enforced by multer (MAX_UPLOAD_SIZE_MB, default 10MB).
+  multer's LIMIT_FILE_SIZE is translated into a 413 ApiError so the client
+  sees a clean JSON response.
+- The storage driver decides where the file actually lands:
+       env priority           driver
+       ─────────────────────  ──────
+       S3_* set               s3
+       SUPABASE_* set         supabase
+       (none)                 local            ← default fallback
+  This matches the user's "if links are in env keep them, else fall back"
+  requirement. If a remote driver fails to initialise (bad creds, missing
+  SDK, etc.) we transparently fall back to local so the app keeps running.
+- The DB write and the storage write are coordinated: if the DB transaction
+  fails after the file is uploaded, the orphaned object is deleted.
+- Local files are served via /files/<key> (Express static).
+
+-----------------------------------------------------------------------
+6. Approval workflow
+-----------------------------------------------------------------------
+- Lifecycle: UPLOADED → PENDING (default on create) → APPROVED | REJECTED.
+- Only PRINCIPAL can call:
+    GET    /api/approvals/pending
+    POST   /api/approvals/:id/approve
+    POST   /api/approvals/:id/reject     (body.reason required)
+- Approved content sets approved_by + approved_at and clears any prior
+  rejection_reason.
+- Rejected content stores rejection_reason so the teacher can see "why" via
+  GET /api/content/:id or GET /api/content/mine.
+- Approval/rejection invalidates the broadcast cache for the uploader so
+  /content/live/:teacherId reflects the change immediately.
+
+-----------------------------------------------------------------------
+7. Scheduling / rotation logic   (the most important section)
+-----------------------------------------------------------------------
+Goal: at any instant `now`, deterministically pick which approved content is
+"on air" for a teacher, with each subject rotating independently.
+
+Algorithm (per request)
+-----------------------
+1. Load all ContentSchedule rows whose Content satisfies:
+       status = APPROVED
+       AND uploadedById = <teacher id>            (for /content/live/:teacherId)
+       — or —
+       AND subject = <subject>                    (for /content/live/by-subject/:subject)
+2. Drop any whose Content.start_time / end_time window does not include
+   `now`. (No window → not eligible.)
+3. Group remaining schedules by subject → one independent loop per subject.
+4. For each subject:
+       sort by (rotation_order ASC, created_at ASC)
+       total = Σ (duration_i * 60)                       seconds in one cycle
+       offset = floor(now_unix_seconds) mod total        position in cycle
+       walk items, subtracting durations from offset; the first item where
+       offset < duration is the active item.
+5. Return one active item per subject, plus rotation metadata:
+       order, durationMinutes, secondsIntoItem, secondsRemaining,
+       cycleSizeSeconds, positionInCycle, cycleLength.
+
+Why anchor on the unix epoch?
+- It is deterministic: every server agrees on what is live at the same
+  instant — no shared rotation state, no DB writes per tick, no scheduler
+  process to manage.
+- It is restart-safe: the answer does not depend on when the process
+  started.
+- It is horizontally scalable: behind a load balancer all instances return
+  the same content for the same `now`.
+
+Edge cases handled (per assignment §4):
+- No approved content for teacher              → empty content + "No content available"
+- Approved but missing start/end window        → excluded → empty result
+- Approved but `now` is outside [start,end]    → excluded
+- Invalid teacher id (non-numeric, deleted)    → empty result, *200* not 404
+                                                  (per spec: "return empty
+                                                  response (not error)")
+
+-----------------------------------------------------------------------
+8. Database design
+-----------------------------------------------------------------------
+Tables (snake_case via @map; Prisma exposes camelCase to code):
+    users               (id, name, email UNIQUE, password_hash, role,
+                         created_at, updated_at)
+    content             (id, title, description, subject, file_path, file_url,
+                         file_type, file_size, storage_provider, uploaded_by,
+                         status, rejection_reason, approved_by, approved_at,
+                         start_time, end_time, created_at, updated_at)
+    content_slots       (id, subject UNIQUE, created_at)
+    content_schedules   (id, content_id UNIQUE, slot_id, rotation_order,
+                         duration, created_at, updated_at)
+
+Indexes (chosen to match real query patterns):
+    users.role
+    content.status              — approval queues / public filters
+    content.subject             — broadcast-by-subject + analytics
+    content.uploaded_by         — teacher dashboards + per-teacher broadcast
+    content(start_time,end_time)— time-window filtering during rotation
+    content_schedules(slot_id, rotation_order)  — rotation walk
+
+Notes:
+- content_schedules.content_id is UNIQUE: one schedule row per content (a
+  content item belongs to exactly one subject's rotation).
+- We use enums (Role, ContentStatus) so values are validated by Postgres
+  itself, not just the app.
+- All timestamps are stored as `timestamptz`; DateTime values are returned
+  as ISO 8601 strings.
+
+-----------------------------------------------------------------------
+9. Middleware usage
+-----------------------------------------------------------------------
+Global   helmet → cors → compression → json/urlencoded parsers → morgan
+Per-route   requireAuth → requireRole(...) → multer (where needed) →
+            validate(schema) → controller
+Tail        notFound → errorHandler  (single response shape for everything)
+
+Response shape
+    success: { "success": true,  "data": ... }
+    failure: { "success": false, "error": { "message": ..., "details": ... } }
+
+-----------------------------------------------------------------------
+10. Scalability approach
+-----------------------------------------------------------------------
+- Stateless app instances. Sessions are JWTs; no sticky sessions needed.
+- Cache layer in front of the broadcast endpoint with a short TTL
+  (CACHE_TTL_SECONDS, default 15s). Per-teacher and per-subject keys, so
+  invalidation is targeted (delByPrefix on upload/approve/reject/delete).
+- Rate limiting: stricter on /api/auth/* (credential stuffing) and a
+  sustained-throughput limit on /content/live/* (public scrapers).
+- Storage and cache are pluggable so production swaps S3 + Redis with no
+  code change — just env vars. If those services are unavailable we fall
+  back to local FS and in-memory cache; the app degrades, it does not crash.
+- Connection pooling: DATABASE_URL points at Supabase's pgBouncer pooler;
+  DIRECT_URL is used by `prisma migrate` (which needs a non-transaction
+  pooled connection).
+- Prisma queries that walk many rows are bounded by indexes listed above
+  and by pagination (page/limit) on every list endpoint.
+
+Future work (out of scope but easy bolt-ons)
+- Background queue (BullMQ / Cloud Tasks) for thumbnail generation, virus
+  scanning, and emit-to-CDN on approval.
+- Server-Sent Events on /content/live so students don't need to poll.
+- Soft deletes + audit log on Content (for principal review history).
+
+-----------------------------------------------------------------------
+11. Assumptions / skipped pieces
+-----------------------------------------------------------------------
+- "/content/live/teacher-1" in the spec is treated as "/content/live/:id";
+  the literal "teacher-" prefix is also accepted and stripped.
+- Rotation duration default = 5 minutes when the teacher omits it.
+- The Content table's status enum starts at PENDING (not UPLOADED) since
+  the assignment shows "uploaded → pending" as the same DB write; we treat
+  upload as the act that creates a pending row.
+- The seed script does not write a real file, only metadata, so calling
+  /content/live/<teacherId> works immediately even before any real upload.

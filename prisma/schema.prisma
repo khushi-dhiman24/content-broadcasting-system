@@ -1,0 +1,99 @@
+// Prisma schema for the Content Broadcasting System.
+// Backed by Supabase Postgres.
+// `directUrl` is used by Prisma migrations (avoids pgbouncer transaction mode);
+// `url` is the pooled URL used by the runtime client.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  PRINCIPAL
+  TEACHER
+}
+
+enum ContentStatus {
+  UPLOADED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         Role
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  uploaded  Content[] @relation("UploadedBy")
+  approvals Content[] @relation("ApprovedBy")
+
+  @@index([role])
+  @@map("users")
+}
+
+model Content {
+  id              Int           @id @default(autoincrement())
+  title           String
+  description     String?
+  subject         String
+  filePath        String        @map("file_path")
+  fileUrl         String?       @map("file_url")
+  fileType        String        @map("file_type")
+  fileSize        Int           @map("file_size")
+  storageProvider String        @default("local") @map("storage_provider")
+  uploadedById    Int           @map("uploaded_by")
+  status          ContentStatus @default(PENDING)
+  rejectionReason String?       @map("rejection_reason")
+  approvedById    Int?          @map("approved_by")
+  approvedAt      DateTime?     @map("approved_at")
+  startTime       DateTime?     @map("start_time")
+  endTime         DateTime?     @map("end_time")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  uploadedBy User              @relation("UploadedBy", fields: [uploadedById], references: [id])
+  approvedBy User?             @relation("ApprovedBy", fields: [approvedById], references: [id])
+  schedules  ContentSchedule[]
+
+  @@index([status])
+  @@index([subject])
+  @@index([uploadedById])
+  @@index([startTime, endTime])
+  @@map("content")
+}
+
+model ContentSlot {
+  id        Int      @id @default(autoincrement())
+  subject   String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  schedules ContentSchedule[]
+
+  @@map("content_slots")
+}
+
+model ContentSchedule {
+  id              Int      @id @default(autoincrement())
+  contentId       Int      @unique @map("content_id")
+  slotId          Int      @map("slot_id")
+  rotationOrder   Int      @map("rotation_order")
+  durationMinutes Int      @default(5) @map("duration")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  content Content     @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  slot    ContentSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+
+  @@index([slotId, rotationOrder])
+  @@map("content_schedules")
+}
